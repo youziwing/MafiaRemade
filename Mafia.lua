@@ -89,69 +89,52 @@ local function isAlive(p)
     local hum = char:FindFirstChildOfClass("Humanoid")
     return hum and hum.Health > 0
 end
+local function getChannel(name)
+    local ok, tc = pcall(function() return TextChatService.TextChannels end)
+    if ok and tc then
+        local ch = tc:FindFirstChild(name)
+        if ch then return ch end
+    end
+    local ok2, ch2 = pcall(function() return TextChatService:FindFirstChild(name) end)
+    return ok2 and ch2 or nil
+end
+
+local function getRoleNames(channelName, cache, cacheTime)
+    local now = tick()
+    if now - cacheTime < 1 then return cache, cacheTime end
+    local ch = getChannel(channelName)
+    if not ch then return {}, now end
+    local lp = Players.LocalPlayer
+    local names = {}
+    for _, c in ipairs(ch:GetChildren()) do
+        if c.ClassName == "TextSource" then
+            local p = Players:FindFirstChild(c.Name)
+            if p and p ~= lp then
+                local dName = getDisplayName(p)
+                names[dName] = true
+                names[p.Name] = true
+            end
+        end
+    end
+    return names, now
+end
+
 local function getMafiaChannel()
-    local ok, tc = pcall(function() return TextChatService.TextChannels end)
-    if ok and tc then
-        local ch = tc:FindFirstChild("Mafia")
-        if ch then return ch end
-    end
-    local ok2, ch2 = pcall(function() return TextChatService:FindFirstChild("Mafia") end)
-    return ok2 and ch2 or nil
+    return getChannel("Mafia")
 end
-local function getMafiaNames()
-    local now = tick()
-    if now - mafiaCacheTime < 1 then return mafiaCache end
-    local ch = getMafiaChannel()
-    if not ch then mafiaCache = {}; mafiaCacheTime = now; return mafiaCache end
-    local lp = Players.LocalPlayer
-    local names = {}
-    local ok, children = pcall(function() return ch:GetChildren() end)
-    if ok and children then
-        for _, c in ipairs(children) do
-            if c.ClassName == "TextSource" then
-                local p = Players:FindFirstChild(c.Name)
-                if p and p ~= lp then
-                    local dName = getDisplayName(p)
-                    names[dName] = true
-                    names[p.Name] = true
-                end
-            end
-        end
-    end
-    mafiaCache = names; mafiaCacheTime = now
-    return names
-end
+
 local function getVeilChannel()
-    local ok, tc = pcall(function() return TextChatService.TextChannels end)
-    if ok and tc then
-        local ch = tc:FindFirstChild("Veil")
-        if ch then return ch end
-    end
-    local ok2, ch2 = pcall(function() return TextChatService:FindFirstChild("Veil") end)
-    return ok2 and ch2 or nil
+    return getChannel("Veil")
 end
+
+local function getMafiaNames()
+    mafiaCache, mafiaCacheTime = getRoleNames("Mafia", mafiaCache, mafiaCacheTime)
+    return mafiaCache
+end
+
 local function getVeilNames()
-    local now = tick()
-    if now - veilCacheTime < 1 then return veilCache end
-    local ch = getVeilChannel()
-    if not ch then veilCache = {}; veilCacheTime = now; return veilCache end
-    local lp = Players.LocalPlayer
-    local names = {}
-    local ok, children = pcall(function() return ch:GetChildren() end)
-    if ok and children then
-        for _, c in ipairs(children) do
-            if c.ClassName == "TextSource" then
-                local p = Players:FindFirstChild(c.Name)
-                if p and p ~= lp then
-                    local dName = getDisplayName(p)
-                    names[dName] = true
-                    names[p.Name] = true
-                end
-            end
-        end
-    end
-    veilCache = names; veilCacheTime = now
-    return names
+    veilCache, veilCacheTime = getRoleNames("Veil", veilCache, veilCacheTime)
+    return veilCache
 end
 local function isWeaponName(name)
     if not name then return false end
@@ -222,7 +205,9 @@ local function detectKiller()
         local hum = char:FindFirstChildOfClass("Humanoid")
         if not hum then continue end
         for _, child in ipairs(char:GetChildren()) do
-            if child:IsA("Tool") and isWeaponName(child.Name) then
+            local class = child.ClassName
+            local validItem = class == "Tool" or class == "Model" or class == "MeshPart" or class == "Part"
+            if validItem and isWeaponName(child.Name) then
                 if not killers[p.Name] then
                     killers[p.Name] = tick()
                     local dName = getDisplayName(p)
@@ -801,4 +786,119 @@ task.spawn(function()
     end
 end)
 startSession()
+
+-- Medkit ESP
+local MEDKIT_POOL = 64
+local MEDKIT_REFRESH = 5
+local medkits = {}
+local medkitPool = {}
+local medkitLastRefresh = 0
+
+for i = 1, MEDKIT_POOL do
+    local box = Drawing.new("Square")
+    box.Thickness = 2
+    box.Filled = false
+    box.Color = Color3.fromRGB(0, 255, 0)
+    box.Visible = false
+
+    local horizontal = Drawing.new("Line")
+    horizontal.Thickness = 1
+    horizontal.Color = Color3.fromRGB(255, 0, 0)
+    horizontal.Visible = false
+
+    local vertical = Drawing.new("Line")
+    vertical.Thickness = 1
+    vertical.Color = Color3.fromRGB(255, 0, 0)
+    vertical.Visible = false
+
+    local label = Drawing.new("Text")
+    label.Text = "MEDKIT"
+    label.Color = Color3.fromRGB(255, 255, 255)
+    label.Outline = true
+    label.Center = true
+    label.Font = Drawing.Fonts.SystemBold
+    label.Size = 13
+    label.Visible = false
+
+    medkitPool[i] = {
+        box = box,
+        horizontal = horizontal,
+        vertical = vertical,
+        label = label,
+    }
+end
+
+local function refreshMedkits()
+    local folder = Workspace:FindFirstChild("Map")
+    folder = folder and folder:FindFirstChild("Medkits")
+    if not folder then
+        medkits = {}
+        return
+    end
+
+    local found = {}
+    for _, model in ipairs(folder:GetChildren()) do
+        if model.ClassName == "Model" and model.Name == "Medkit" then
+            for _, item in ipairs(model:GetDescendants()) do
+                if item.ClassName == "Part" and item.Name == "MedkitTop" then
+                    found[#found + 1] = item
+                    break
+                end
+            end
+        end
+    end
+
+    medkits = found
+end
+
+refreshMedkits()
+
+RunService.RenderStepped:Connect(function()
+    local now = tick()
+    if now - medkitLastRefresh >= MEDKIT_REFRESH then
+        medkitLastRefresh = now
+        refreshMedkits()
+    end
+
+    local visible = 0
+    for _, part in ipairs(medkits) do
+        if visible >= MEDKIT_POOL then break end
+
+        local top, topVisible = WorldToScreen(part.Position + Vector3.new(0, 1.5, 0))
+        local bottom, bottomVisible = WorldToScreen(part.Position - Vector3.new(0, 0.5, 0))
+
+        if topVisible and bottomVisible then
+            visible = visible + 1
+            local entry = medkitPool[visible]
+            local side = math.abs(bottom.Y - top.Y)
+            local center = Vector2.new(top.X, (top.Y + bottom.Y) / 2)
+            local half = side / 2
+            local position = Vector2.new(center.X - half, center.Y - half)
+
+            entry.box.Position = position
+            entry.box.Size = Vector2.new(side, side)
+            entry.box.Visible = true
+
+            entry.horizontal.From = Vector2.new(position.X, center.Y)
+            entry.horizontal.To = Vector2.new(position.X + side, center.Y)
+            entry.horizontal.Visible = true
+
+            entry.vertical.From = Vector2.new(center.X, position.Y)
+            entry.vertical.To = Vector2.new(center.X, position.Y + side)
+            entry.vertical.Visible = true
+
+            entry.label.Position = Vector2.new(center.X, position.Y - 14)
+            entry.label.Visible = true
+        end
+    end
+
+    for i = visible + 1, MEDKIT_POOL do
+        local entry = medkitPool[i]
+        entry.box.Visible = false
+        entry.horizontal.Visible = false
+        entry.vertical.Visible = false
+        entry.label.Visible = false
+    end
+end)
+
 notify("Mafia + Veil", "Tracker", 3)
